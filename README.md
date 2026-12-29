@@ -4,7 +4,7 @@
 
 An interactive GitHub bot that responds to `@decodie-bot` mentions in pull request comments. Mention it on highlighted code to get an explanation, or in a top-level comment to generate [Decodie](https://decodie.owenbush.dev) learning entries for the PR.
 
-Built on top of [claude-code-action](https://github.com/anthropics/claude-code-action) — runs the official [Decodie skill](https://github.com/owenbush/decodie-skill) (`/decodie:explain`, `/decodie:analyze`, and `/decodie:overview`) on demand from PR conversations.
+Runs the official [Decodie skill](https://github.com/owenbush/decodie-skill) on demand from PR conversations. It uses [OpenCode](https://opencode.ai), so you can choose models from Anthropic, OpenAI, Google, Mistral, xAI, DeepSeek and others.
 
 ## How It Works
 
@@ -12,7 +12,7 @@ The bot responds to two types of PR comments:
 
 ### Inline review comments (code explanations)
 
-When you highlight lines of code in a PR review and mention `@decodie-bot`, the bot runs `/decodie:explain` on the highlighted code and replies with:
+When you highlight lines of code in a PR review and mention `@decodie-bot`, the bot explains the highlighted code and replies in the same thread with:
 
 - **Summary** — what the code does at a high level
 - **Detailed breakdowns** — non-obvious sections explained with patterns identified
@@ -24,11 +24,15 @@ This is ephemeral — nothing is committed to the repo.
 
 ### Top-level PR comments (entry generation)
 
-When you mention `@decodie-bot` in a regular PR comment, the bot runs `/decodie:analyze` on the PR's changed files and generates structured Decodie learning entries. These can optionally be committed to `.decodie/` in the PR branch.
+When you mention `@decodie-bot` in a regular PR comment, the bot analyzes the PR's changed files and generates structured Decodie learning entries. These can optionally be committed to `.decodie/` in the PR branch.
 
 ### Overview a file, directory, or project (explicit trigger)
 
-Mention `overview` or `summarize` in your comment and the bot runs `/decodie:overview` instead of the default. The output is a single high-level entry — purpose, structure, optional entry points, optional dependencies — useful as an onboarding starting point. Re-running on the same target overwrites the existing overview rather than chaining superseded versions.
+Start your request with `overview` or `summarize` to get an overview instead of the default. The output is a single high-level entry — purpose, structure, optional entry points, optional dependencies — useful as an onboarding starting point. Re-running on the same target overwrites the existing overview rather than chaining superseded versions.
+
+### Questions
+
+Any other top-level comment that mentions `@decodie-bot` is treated as a question about the code or the PR.
 
 ## Quick Start
 
@@ -50,11 +54,10 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v4
-      - uses: owenbush/decodie-github-bot@v1
+      - uses: owenbush/decodie-github-bot@v2
         with:
-          # Use ONE of:
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          # claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          model: anthropic/claude-sonnet-5-5
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
 ## Usage Examples
@@ -83,9 +86,13 @@ or simply:
 
 The bot analyzes changed files and replies with a summary of the generated entries.
 
-### Analyze a specific file
+### Analyze a specific file or folder
 
 > `@decodie-bot analyze src/auth/middleware.ts`
+
+### Ask a question
+
+> `@decodie-bot what happens when the token has expired?`
 
 ### Explain a specific file from a top-level comment
 
@@ -105,24 +112,24 @@ The bot replies with a high-level summary entry (purpose, structure, entry point
 
 | Input | Description | Default |
 |-------|-------------|---------|
-| `anthropic-api-key` | Anthropic API key (provide this or `claude-code-oauth-token`) | `""` |
-| `claude-code-oauth-token` | Claude Code OAuth token (provide this or `anthropic-api-key`) | `""` |
+| `model` | Model to use, as `provider/model` | required |
+| `api-key` | API key for that provider | required |
+| `base-url` | Base URL of an OpenAI-compatible API, for providers OpenCode does not know about | `""` |
 | `trigger-phrase` | The mention phrase that triggers the bot | `@decodie-bot` |
-| `model` | Claude model to use | `claude-sonnet-4-6` |
-| `mode` | Analysis mode for `/decodie:analyze`: `selective` or `exhaustive` | `selective` |
+| `mode` | Mode for analyze: `selective` or `exhaustive` | `selective` |
 | `max-files` | Maximum files to analyze (0 for no limit) | `10` |
 | `include` | Comma-separated glob patterns for files to include in analysis | `""` |
 | `exclude` | Comma-separated glob patterns for files to exclude from analysis | `""` |
-| `commit` | Whether to commit generated entries from `/decodie:analyze` or `/decodie:overview` to `.decodie/` | `false` |
+| `commit` | Whether to commit generated entries from analyze and overview to `.decodie/` | `false` |
 | `github-token` | GitHub token with repo and pull request permissions | `${{ github.token }}` |
 
-### Authentication
+See [Models](https://github.com/owenbush/decodie-github-action#models) for provider names and for using any OpenAI-compatible API. Store the API key as a GitHub repository secret, and set a spending limit on it if your provider allows that.
 
-Provide **one** of:
-- **`anthropic-api-key`** — pay-per-token from [console.anthropic.com](https://console.anthropic.com/)
-- **`claude-code-oauth-token`** — uses your Claude Pro/Max subscription (run `claude setup-token` to generate one)
+### Moving from v1
 
-Store whichever you use as a GitHub repository secret.
+v1 only supports Claude and stays available. To move to v2, replace `anthropic-api-key` with `api-key`, and add the provider to `model` (`claude-sonnet-5-5` becomes `anthropic/claude-sonnet-5-5`). `model` is now required. v2 does not support Claude subscription tokens (`claude-code-oauth-token`), so stay on v1 if you use one.
+
+The command (`analyze`, `explain`, `overview`) now has to come right after the mention. Anything else is treated as a question, or as a request to explain the highlighted code.
 
 ## Permissions
 
@@ -135,29 +142,22 @@ permissions:
   issues: write         # To respond to issue comments on PRs
 ```
 
-If you enable `commit: 'true'` for analyze or overview results, change `contents` to `write` and use `actions/checkout` with `ref: ${{ github.head_ref }}`:
+The bot checks out the pull request itself. To save entries and overviews in `.decodie/`, set `commit: 'true'` and change `contents` to `write`. Entries are not committed to pull requests from forks. See [Checks on Decodie's commits](https://github.com/owenbush/decodie-github-action#checks-on-decodies-commits) if your branch requires checks to pass.
 
-```yaml
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+GitHub does not give secrets to workflows started by review comments on pull requests from forks, so the bot can only answer top-level comments there.
 
-steps:
-  - uses: actions/checkout@v4
-    with:
-      ref: ${{ github.head_ref }}
-  - uses: owenbush/decodie-github-bot@v1
-    with:
-      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-      commit: 'true'
-```
+## Security
+
+- Only people with write access to the repository get an answer. The bot checks this before it does anything else.
+- The model has no shell or web tools and is never given the GitHub token. It can read files and write only its answer. The bot posts comments and commits entries itself.
+- The model works in a copy of the repository without `.git`, symbolic links or `.env` files, and OpenCode config, plugins and agent instructions in the repository are ignored.
+
+After the bot has run, the pull request's code is checked out. Do not add later steps to the same job that run code from the repository.
 
 ## Cost Control
 
-The bot runs Claude on every matching comment, so costs scale with usage. To keep costs predictable:
+The bot calls the model for every matching comment, so costs scale with usage. To keep costs predictable:
 
-- Only users with **write permissions** to the repository can trigger the bot (enforced by `claude-code-action`)
 - Use `max-files` to cap the number of files analyzed per invocation (default: 10)
 - Use `include`/`exclude` to limit analysis scope
 - `selective` mode (the default) generates 3-5 entries per file
@@ -168,7 +168,7 @@ The bot runs Claude on every matching comment, so costs scale with usage. To kee
 | | [Decodie Bot](https://github.com/owenbush/decodie-github-bot) | [Decodie GitHub Action](https://github.com/owenbush/decodie-github-action) |
 |---|---|---|
 | **Trigger** | On demand, via `@decodie-bot` mention | Automatic, on every PR open/update |
-| **Commands** | `/decodie:explain`, `/decodie:analyze`, `/decodie:overview` | `/decodie:analyze` only |
+| **Commands** | Explain, analyze, overview and questions | Analyze only |
 | **Output** | Reply comment in the PR thread | PR comment and/or committed entries |
 | **Commits to `.decodie/`** | Off by default (opt-in) | On by default (opt-out) |
 | **Cost model** | Per invocation (user-triggered) | Per PR (automatic) |

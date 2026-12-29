@@ -6,28 +6,26 @@ branding:
   color: 'blue'
 
 inputs:
-  anthropic-api-key:
-    description: 'Anthropic API key (provide this or claude-code-oauth-token)'
-    required: false
-    default: ''
-  claude-code-oauth-token:
-    description: 'Claude Code OAuth token (provide this or anthropic-api-key)'
+  model:
+    description: 'Model to use, as provider/model (for example anthropic/claude-sonnet-5-5)'
+    required: true
+  api-key:
+    description: 'API key for the provider named in model'
+    required: true
+  base-url:
+    description: 'Base URL of an OpenAI-compatible API. Only needed for providers OpenCode does not know about'
     required: false
     default: ''
   trigger-phrase:
     description: 'The mention phrase that triggers the bot'
     required: false
     default: '@decodie-bot'
-  model:
-    description: 'Claude model to use'
-    required: false
-    default: 'claude-sonnet-4-6'
   mode:
-    description: 'Analysis mode for /decodie:analyze: selective or exhaustive'
+    description: 'Mode for analyze: selective or exhaustive'
     required: false
     default: 'selective'
   max-files:
-    description: 'Maximum files to analyze when running /decodie:analyze (0 for no limit)'
+    description: 'Maximum number of files to analyze (0 for no limit)'
     required: false
     default: '10'
   include:
@@ -39,7 +37,7 @@ inputs:
     required: false
     default: ''
   commit:
-    description: 'Whether to commit generated entries from /decodie:analyze or /decodie:overview to .decodie/'
+    description: 'Whether to commit entries from analyze and overview to .decodie/ in the PR branch'
     required: false
     default: 'false'
   github-token:
@@ -50,162 +48,47 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    - name: Validate auth
-      shell: bash
-      run: |
-        if [ -z "${{ inputs.anthropic-api-key }}" ] && [ -z "${{ inputs.claude-code-oauth-token }}" ]; then
-          echo "::error::Either anthropic-api-key or claude-code-oauth-token must be provided"
-          exit 1
-        fi
-
-    - name: Acknowledge trigger
+    - name: Check the comment
+      id: gate
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-      run: |
-        COMMENT_ID="${{ github.event.comment.id }}"
-        RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        TRIGGER_PHRASE: ${{ inputs.trigger-phrase }}
+      run: node "$GITHUB_ACTION_PATH/scripts/gate.mjs"
 
-        # Add eyes reaction for immediate visual feedback
-        if [ -n "$COMMENT_ID" ]; then
-          gh api \
-            --method POST \
-            "/repos/${{ github.repository }}/issues/comments/${COMMENT_ID}/reactions" \
-            -f content=eyes 2>/dev/null || \
-          gh api \
-            --method POST \
-            "/repos/${{ github.repository }}/pulls/comments/${COMMENT_ID}/reactions" \
-            -f content=eyes 2>/dev/null || true
-        fi
-
-        # Post a status comment so the user knows the bot is working
-        PR_NUMBER="${{ github.event.issue.number || github.event.pull_request.number }}"
-        if [ -n "$PR_NUMBER" ]; then
-          gh pr comment "$PR_NUMBER" \
-            --repo "${{ github.repository }}" \
-            --body "> 📖 **Decodie** is working on your request... [View progress]($RUN_URL)" \
-            2>/dev/null || true
-        fi
-
-    - name: Install Decodie skill
-      shell: bash
-      run: npx @owenbush/decodie-ui install-skill
-
-    - name: Run Decodie bot
-      uses: anthropics/claude-code-action@v1
+    - name: Analyze
+      if: steps.gate.outputs.command == 'analyze'
+      uses: owenbush/decodie-github-action@opencode
       with:
-        anthropic_api_key: ${{ inputs.anthropic-api-key }}
-        claude_code_oauth_token: ${{ inputs.claude-code-oauth-token }}
-        github_token: ${{ inputs.github-token }}
-        claude_args: '--model ${{ inputs.model }}'
-        trigger_phrase: ${{ inputs.trigger-phrase }}
-        settings: |
-          {
-            "permissions": {
-              "allow": [
-                "Bash(git diff:*)",
-                "Bash(git add:*)",
-                "Bash(git commit:*)",
-                "Bash(git push:*)",
-                "Bash(git log:*)",
-                "Bash(git status:*)",
-                "Bash(gh pr comment:*)",
-                "Bash(ls:*)",
-                "Bash(cat:*)",
-                "Bash(find:*)",
-                "Bash(mkdir:*)",
-                "Bash(echo:*)",
-                "Bash(shasum:*)",
-                "Read",
-                "Write",
-                "Edit",
-                "Glob",
-                "Grep"
-              ]
-            }
-          }
-        prompt: |
-          You have the Decodie skill installed. You are a bot that responds to mentions in pull request comments.
+        model: ${{ inputs.model }}
+        api-key: ${{ inputs.api-key }}
+        base-url: ${{ inputs.base-url }}
+        files: ${{ steps.gate.outputs.files }}
+        mode: ${{ inputs.mode }}
+        max-files: ${{ inputs.max-files }}
+        include: ${{ inputs.include }}
+        exclude: ${{ inputs.exclude }}
+        commit: ${{ inputs.commit }}
+        flag-stale: 'false'
+        github-token: ${{ inputs.github-token }}
 
-          Available commands:
-          - /decodie:analyze — Generate structured learning entries for code files
-          - /decodie:explain — Explain a code selection with summary, breakdowns, issues, improvements, and key concepts
-          - /decodie:overview — Generate a high-level overview of a file, directory, or project (purpose, structure, entry points, dependencies)
+    - name: Reply
+      if: steps.gate.outputs.command != '' && steps.gate.outputs.command != 'analyze'
+      uses: owenbush/decodie-github-action/reply@opencode
+      with:
+        request: ${{ steps.gate.outputs.request }}
+        model: ${{ inputs.model }}
+        api-key: ${{ inputs.api-key }}
+        base-url: ${{ inputs.base-url }}
+        commit: ${{ inputs.commit }}
+        github-token: ${{ inputs.github-token }}
 
-          ## Trigger context
-
-          This run was triggered by a **${{ github.event_name }}** event.
-
-          - If the event is `pull_request_review_comment`: the user commented on specific lines of code in a PR review. The file is `${{ github.event.comment.path }}` and the highlighted code is in the diff hunk below. **Default to /decodie:explain** on this code unless the user explicitly asks to "analyze" or "overview".
-
-          - If the event is `issue_comment`: the user posted a top-level comment on a PR. **Default to /decodie:analyze** on the PR's changed files. If the user mentions a specific file (e.g., "@decodie-bot explain src/foo.ts"), read that file and use /decodie:explain on it. When explaining a whole file, focus on the most interesting and non-obvious parts only — limit to 3-5 breakdowns and skip trivial code. Keep the response concise enough for a PR comment, not a full tutorial.
-
-          - **Explicit overview trigger**: if the user mentions "overview" or "summarize" anywhere in either event (e.g., "@decodie-bot overview src/auth/", "@decodie-bot summarize this PR"), run **/decodie:overview** on the named target instead of the default command for that event. If no target is given, run /decodie:overview on the project root. Overview is single-target and idempotent — re-running on the same target overwrites the existing entry rather than chaining superseded versions.
-
-          Diff hunk from the review comment (empty for top-level comments):
-          ```
-          ${{ github.event.comment.diff_hunk }}
-          ```
-
-          ## Configuration for /decodie:analyze
-
-          - Mode: ${{ inputs.mode }}
-          - Max files: ${{ inputs.max-files }}
-          - Include patterns: ${{ inputs.include }}
-          - Exclude patterns: ${{ inputs.exclude }}
-          - Commit entries: ${{ inputs.commit }}
-
-          When running /decodie:analyze:
-          1. Identify the relevant files from the PR diff or from what the user specified.
-          2. Filter: skip deleted files, binaries, lock files, generated files.
-          3. Apply include/exclude patterns and max-files limit if set.
-          4. Run /decodie:analyze on the files.
-          5. If "Commit entries" is true, commit and push the .decodie/ changes to the PR branch with the message "docs(decodie): auto-generated entries from bot analysis".
-             If false, do NOT commit or push any changes.
-
-          When running /decodie:overview:
-          1. Identify the target — a file path, a directory path, or the project root if none was specified.
-          2. Run /decodie:overview on the target. The command will check for an existing overview entry with matching `sources` and overwrite it in place if found, otherwise create a fresh entry.
-          3. If "Commit entries" is true, commit and push the .decodie/ changes to the PR branch with the message "docs(decodie): auto-generated overview from bot".
-             If false, do NOT commit or push any changes.
-
-          ## Posting your response
-
-          IMPORTANT: You MUST post your response as a PR comment using `gh pr comment`. Do NOT rely on conversational output — it will not be shown to the user.
-          Do NOT post test comments. Compose your full formatted response first, then post it in a single `gh pr comment` call.
-
-          The PR number is: ${{ github.event.issue.number || github.event.pull_request.number }}
-
-          After running /decodie:explain, /decodie:analyze, or /decodie:overview, format the output as markdown and post it:
-
-          ```
-          gh pr comment ${{ github.event.issue.number || github.event.pull_request.number }} --repo ${{ github.repository }} --body "YOUR_MARKDOWN_HERE"
-          ```
-
-          For explain results, format the comment with:
-          - A header: "## 📖 Decodie Explanation"
-          - The summary, breakdowns, issues, improvements, and key concepts sections
-          - A footer linking to https://decodie.owenbush.dev
-
-          For analyze results, format the comment with:
-          - A header: "## 📖 Decodie Analysis"
-          - Total number of entries generated
-          - For each analyzed file, a collapsible <details> section containing the entries
-          - Each entry should show: title, experience level, decision type, code snippet, explanation, and key concepts
-          - A footer linking to https://decodie.owenbush.dev
-
-          For overview results, format the comment with:
-          - A header: "## 📖 Decodie Overview"
-          - The entry title (target + one-line summary)
-          - A `**Purpose**` section with the purpose prose
-          - A `**Structure**` section with the structure prose
-          - If `entry_points` was populated, an `**Entry points**` section as a bulleted list
-          - If `dependencies` was populated, a `**Dependencies**` section as a bulleted list
-          - A footer linking to https://decodie.owenbush.dev
-          - If this run regenerated an existing overview (the command will say so in its confirmation), include a one-line note that the prior entry was overwritten
-
-          ## General guidelines
-
-          - Always respond helpfully, even if the user's request doesn't map cleanly to analyze, explain, or overview.
-          - If the user asks a general question about the code, answer it directly using the code context available to you. Still post your response using `gh pr comment`.
-          - Keep responses focused and relevant to what was asked.
+    - name: Say that it failed
+      if: failure() && steps.gate.outputs.command != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        NUMBER: ${{ steps.gate.outputs.number }}
+      run: |
+        gh pr comment "$NUMBER" --repo "$GITHUB_REPOSITORY" \
+          --body "Decodie could not answer. [See what went wrong]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
