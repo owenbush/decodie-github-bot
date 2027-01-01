@@ -58,7 +58,7 @@ runs:
 
     - name: Analyze
       if: steps.gate.outputs.command == 'analyze'
-      uses: owenbush/decodie-github-action@opencode
+      uses: owenbush/decodie-github-action@v2
       with:
         model: ${{ inputs.model }}
         api-key: ${{ inputs.api-key }}
@@ -74,7 +74,7 @@ runs:
 
     - name: Reply
       if: steps.gate.outputs.command != '' && steps.gate.outputs.command != 'analyze'
-      uses: owenbush/decodie-github-action/reply@opencode
+      uses: owenbush/decodie-github-action/reply@v2
       with:
         request: ${{ steps.gate.outputs.request }}
         model: ${{ inputs.model }}
